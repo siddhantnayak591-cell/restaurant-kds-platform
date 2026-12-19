@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Live KDS &amp; Expo Console — L'Atelier Obsidian</title>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; padding: 20px; }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .sub { color: #94a3b8; font-size: 13px; margin-bottom: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .panel { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 14px; min-height: 280px; }
+    .panel h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: #fbbf24; margin: 0 0 12px; }
+    .ticket { background: #0f172a; border: 1px solid #475569; border-left: 4px solid #38bdf8; border-radius: 6px; padding: 10px; margin-bottom: 10px; font-size: 13px; }
+    .ticket.ready { border-left-color: #22c55e; }
+    button { background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; margin-top: 8px; }
+    button.green { background: #16a34a; }
+    button.amber { background: #d97706; }
+    button:disabled { background: #475569; cursor: not-allowed; opacity: 0.7; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; align-items: center; }
+    .controls button { margin-top: 0; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: #334155; margin-left: 6px; }
+    pre { background: #0f172a; padding: 10px; border-radius: 6px; font-size: 12px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>L'Atelier Obsidian — Live KDS &amp; Expo Console</h1>
+  <div class="sub">WebSocket: <span id="ws-status">Connecting...</span></div>
+
+  <div class="controls">
+    <button onclick="resetAndPlaceOrder()">Place 2-Course Order (Course 1 Fired, Course 2 Held)</button>
+    <button id="fire-c2-btn" class="amber" onclick="fireHeldCourse2()" disabled>Fire Course 2 (GRILL)</button>
+    <button onclick="loadAnalytics()">Refresh p90 Station Analytics</button>
+    <span id="action-msg" style="color:#fbbf24; font-size:13px;"></span>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>Station: GRILL</h2>
+      <div id="grill-list"></div>
+    </div>
+    <div class="panel">
+      <h2>Station: GARDE_MANGER</h2>
+      <div id="cold-list"></div>
+    </div>
+    <div class="panel">
+      <h2>Expo &amp; Analytics</h2>
+      <div id="expo-log" style="font-size:13px; color:#cbd5e1; margin-bottom:12px;">Waiting for events...</div>
+      <pre id="analytics-out">Click "Refresh p90 Station Analytics"</pre>
+    </div>
+  </div>
+
+  <script>
+    const API = "http://127.0.0.1:8000";
+    const RESTAURANT_ID = "11111111-1111-1111-1111-111111111111";
+    const SESSION_ID = "22222222-2222-2222-2222-222222222222";
+    const WAGYU_ID = "44444444-4444-4444-4444-444444444441";
+    const SCALLOP_ID = "44444444-4444-4444-4444-444444444442";
+
+    let heldCourse2Id = null;
+
+    const socket = io(API, { transports: ["websocket"] });
+
+    socket.on("connect", () => {
+      document.getElementById("ws-status").textContent = "Connected";
+      socket.emit("join_room", { restaurant_id: RESTAURANT_ID, role: "KDS_STATION", station_code: "GRILL" });
+      socket.emit("join_room", { restaurant_id: RESTAURANT_ID, role: "KDS_STATION", station_code: "GARDE_MANGER" });
+      socket.emit("join_room", { restaurant_id: RESTAURANT_ID, role: "EXPO" });
+    });
+
+    socket.on("TICKET_FIRED", (data) => renderTicket(data));
+    socket.on("TICKET_UPDATED", (data) => {
+      const el = document.getElementById("ticket-" + data.ticket_id);
+      if (el) {
+        const badge = el.querySelector(".badge");
+        badge.textContent = data.status;
+        if (data.status === "READY") el.classList.add("ready");
+      }
+      logExpo(`Ticket ${data.station_code} -> ${data.status}`);
+    });
+    socket.on("COURSE_READY_TO_SERVE", (data) => {
+      logExpo(`COURSE PLATED & READY TO SERVE (${data.course_id.slice(0, 8)})`);
+      loadAnalytics();
+    });
+
+    function renderTicket(t) {
+      const container = document.getElementById(t.station_code === "GRILL" ? "grill-list" : "cold-list");
+      const itemsText = t.items.map(i => `${i.qty}x ${i.name}`).join(", ");
+      const div = document.createElement("div");
+      div.className = "ticket";
+      div.id = "ticket-" + t.ticket_id;
+      div.innerHTML = `
+        <strong>Course ${t.course_number}</strong> <span class="badge">QUEUED</span>
+        <div style="margin-top:4px;">${itemsText}</div>
+        <button onclick="advance('${t.ticket_id}', 'PREPPING')">Start Prep</button>
+        <button class="green" onclick="advance('${t.ticket_id}', 'READY')">Bump Ready</button>
+      `;
+      container.prepend(div);
+    }
+
+    async function advance(ticketId, status) {
+      const res = await fetch(`${API}/tickets/${ticketId}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ restaurant_id: RESTAURANT_ID, new_status: status }),
+      });
+      const data = await res.json();
+      document.getElementById("action-msg").textContent = res.ok ? `Updated -> ${status}` : (data.detail || "Error");
+    }
+
+    async function resetAndPlaceOrder() {
+      const res = await fetch(`${API}/orders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": "ui-" + Date.now() },
+        body: JSON.stringify({
+          session_id: SESSION_ID,
+          restaurant_id: RESTAURANT_ID,
+          items: [
+            { menu_item_id: SCALLOP_ID, qty: 1, course_number: 1 },
+            { menu_item_id: WAGYU_ID, qty: 1, course_number: 2 },
+          ],
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        heldCourse2Id = data.course_ids ? data.course_ids["2"] || data.course_ids[2] : null;
+        const btn = document.getElementById("fire-c2-btn");
+        if (heldCourse2Id) {
+          btn.disabled = false;
+          btn.textContent = `Fire Course 2 (GRILL: ${heldCourse2Id.slice(0, 6)})`;
+        }
+        document.getElementById("action-msg").textContent =
+          `Order created (${data.courses_created} courses, ${data.tickets_created} tickets)`;
+      } else {
+        document.getElementById("action-msg").textContent = data.detail || "Stock empty — reset DB first!";
+      }
+    }
+
+    async function fireHeldCourse2() {
+      if (!heldCourse2Id) return;
+      const res = await fetch(`${API}/courses/${heldCourse2Id}/fire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ restaurant_id: RESTAURANT_ID }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        logExpo(`Course 2 FIRED to GRILL (${heldCourse2Id.slice(0, 8)})`);
+        document.getElementById("action-msg").textContent = `Course 2 fired (${data.tickets_dispatched} ticket)`;
+        heldCourse2Id = null;
+        const btn = document.getElementById("fire-c2-btn");
+        btn.disabled = true;
+        btn.textContent = "Fire Course 2 (GRILL)";
+      } else {
+        document.getElementById("action-msg").textContent = data.detail || "Failed to fire Course 2";
+      }
+    }
+
+    async function loadAnalytics() {
+      const res = await fetch(`${API}/analytics/stations?restaurant_id=${RESTAURANT_ID}&lookback_days=7`);
+      document.getElementById("analytics-out").textContent = JSON.stringify(await res.json(), null, 2);
+    }
+
+    function logExpo(msg) {
+      document.getElementById("expo-log").innerHTML = `<div>• ${msg}</div>` + document.getElementById("expo-log").innerHTML;
+    }
+  </script>
+</body>
+</html>
