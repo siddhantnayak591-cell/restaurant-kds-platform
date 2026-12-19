@@ -29,6 +29,9 @@ app.add_middleware(
 # Mount Phase A authentication routes (/auth/staff/login, /auth/sessions/{id}/qr, /auth/guest/exchange)
 app.include_router(auth_router)
 
+from app.inventory_routes import router as inventory_router
+
+app.include_router(inventory_router)
 
 @app.get("/health")
 async def health_check():
