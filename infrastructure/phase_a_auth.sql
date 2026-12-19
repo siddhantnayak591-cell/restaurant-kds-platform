@@ -14,3 +14,4 @@ CREATE TABLE IF NOT EXISTS staff_users (
 
 CREATE INDEX IF NOT EXISTS idx_staff_users_lookup
     ON staff_users (email, is_active);
+ALTER TABLE table_sessions ADD COLUMN IF NOT EXISTS pin_code VARCHAR(12);
