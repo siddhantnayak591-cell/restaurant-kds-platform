@@ -8,7 +8,10 @@
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; padding: 20px; }
     h1 { margin: 0 0 6px; font-size: 20px; }
-    .sub { color: #94a3b8; font-size: 13px; margin-bottom: 18px; }
+    .sub { color: #94a3b8; font-size: 13px; margin-bottom: 14px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+    .auth-bar { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .auth-bar label { font-size: 12px; color: #94a3b8; }
+    .auth-bar input, .auth-bar select { background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 6px 10px; font-size: 12px; }
     .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
     .panel { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 14px; min-height: 280px; }
     .panel h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: #fbbf24; margin: 0 0 12px; }
@@ -17,21 +20,40 @@
     button { background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; margin-top: 8px; }
     button.green { background: #16a34a; }
     button.amber { background: #d97706; }
-    button:disabled { background: #475569; cursor: not-allowed; opacity: 0.7; }
-    .controls { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; align-items: center; }
-    .controls button { margin-top: 0; }
+    button.slate { background: #475569; }
+    button:disabled { background: #475569; cursor: not-allowed; opacity: 0.6; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; align-items: center; }
+    .controls button, .auth-bar button { margin-top: 0; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: #334155; margin-left: 6px; }
+    .role-badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #1d4ed8; color: #fff; }
     pre { background: #0f172a; padding: 10px; border-radius: 6px; font-size: 12px; overflow-x: auto; }
   </style>
 </head>
 <body>
   <h1>L'Atelier Obsidian — Live KDS &amp; Expo Console</h1>
-  <div class="sub">WebSocket: <span id="ws-status">Connecting...</span></div>
+  <div class="sub">
+    <span>WebSocket: <strong id="ws-status" style="color:#f59e0b;">Sign in to connect</strong></span>
+    <span id="role-info"></span>
+  </div>
+
+  <div class="auth-bar">
+    <label for="preset-role">Quick Role:</label>
+    <select id="preset-role" onchange="applyPreset()">
+      <option value="manager@atelier.local|1234">Manager (all access)</option>
+      <option value="grill@atelier.local|2222">Chef — GRILL only</option>
+      <option value="garde@atelier.local|3333">Chef — GARDE_MANGER only</option>
+      <option value="expo@atelier.local|4444">Expo Lead</option>
+    </select>
+    <input id="login-email" type="email" value="manager@atelier.local" placeholder="Staff email" style="width:190px;" />
+    <input id="login-pin" type="password" value="1234" placeholder="PIN" style="width:80px;" />
+    <button class="green" onclick="staffLogin()">Sign In &amp; Connect</button>
+    <button id="logout-btn" class="slate" onclick="logout()" disabled>Sign Out</button>
+  </div>
 
   <div class="controls">
-    <button onclick="resetAndPlaceOrder()">Place 2-Course Order (Course 1 Fired, Course 2 Held)</button>
+    <button id="order-btn" onclick="resetAndPlaceOrder()" disabled>Place 2-Course Order (Course 1 Fired, Course 2 Held)</button>
     <button id="fire-c2-btn" class="amber" onclick="fireHeldCourse2()" disabled>Fire Course 2 (GRILL)</button>
-    <button onclick="loadAnalytics()">Refresh p90 Station Analytics</button>
+    <button id="analytics-btn" onclick="loadAnalytics()" disabled>Refresh p90 Station Analytics</button>
     <span id="action-msg" style="color:#fbbf24; font-size:13px;"></span>
   </div>
 
@@ -46,8 +68,8 @@
     </div>
     <div class="panel">
       <h2>Expo &amp; Analytics</h2>
-      <div id="expo-log" style="font-size:13px; color:#cbd5e1; margin-bottom:12px;">Waiting for events...</div>
-      <pre id="analytics-out">Click "Refresh p90 Station Analytics"</pre>
+      <div id="expo-log" style="font-size:13px; color:#cbd5e1; margin-bottom:12px;">Waiting for login...</div>
+      <pre id="analytics-out">Sign in and click "Refresh p90 Station Analytics"</pre>
     </div>
   </div>
 
@@ -58,31 +80,131 @@
     const WAGYU_ID = "44444444-4444-4444-4444-444444444441";
     const SCALLOP_ID = "44444444-4444-4444-4444-444444444442";
 
+    let authToken = null;
+    let currentUser = null;
+    let socket = null;
     let heldCourse2Id = null;
 
-    const socket = io(API, { transports: ["websocket"] });
+    function applyPreset() {
+      const [email, pin] = document.getElementById("preset-role").value.split("|");
+      document.getElementById("login-email").value = email;
+      document.getElementById("login-pin").value = pin;
+    }
 
-    socket.on("connect", () => {
-      document.getElementById("ws-status").textContent = "Connected";
-      socket.emit("join_room", { restaurant_id: RESTAURANT_ID, role: "KDS_STATION", station_code: "GRILL" });
-      socket.emit("join_room", { restaurant_id: RESTAURANT_ID, role: "KDS_STATION", station_code: "GARDE_MANGER" });
-      socket.emit("join_room", { restaurant_id: RESTAURANT_ID, role: "EXPO" });
-    });
+    function authHeaders(extra = {}) {
+      return {
+        "Content-Type": "application/json",
+        ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {}),
+        ...extra,
+      };
+    }
 
-    socket.on("TICKET_FIRED", (data) => renderTicket(data));
-    socket.on("TICKET_UPDATED", (data) => {
-      const el = document.getElementById("ticket-" + data.ticket_id);
-      if (el) {
-        const badge = el.querySelector(".badge");
-        badge.textContent = data.status;
-        if (data.status === "READY") el.classList.add("ready");
+    async function staffLogin() {
+      const email = document.getElementById("login-email").value.trim();
+      const secret = document.getElementById("login-pin").value.trim();
+      const msg = document.getElementById("action-msg");
+
+      try {
+        const res = await fetch(`${API}/auth/staff/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ restaurant_id: RESTAURANT_ID, email, secret }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.textContent = `Login failed (${res.status}): ${data.detail || "Invalid credentials"}`;
+          return;
+        }
+
+        authToken = data.access_token;
+        currentUser = data;
+        const stationLabel = data.station_code ? ` (${data.station_code})` : "";
+        document.getElementById("role-info").innerHTML =
+          `Signed in as <span class="role-badge">${data.role}${stationLabel}</span>`;
+        document.getElementById("order-btn").disabled = false;
+        document.getElementById("analytics-btn").disabled = false;
+        document.getElementById("logout-btn").disabled = false;
+        msg.textContent = "Authenticated — connecting WebSocket...";
+        document.getElementById("expo-log").textContent = "Waiting for events...";
+
+        connectSocket();
+      } catch (err) {
+        msg.textContent = `Network error: ${err.message}`;
       }
-      logExpo(`Ticket ${data.station_code} -> ${data.status}`);
-    });
-    socket.on("COURSE_READY_TO_SERVE", (data) => {
-      logExpo(`COURSE PLATED & READY TO SERVE (${data.course_id.slice(0, 8)})`);
-      loadAnalytics();
-    });
+    }
+
+    function connectSocket() {
+      if (socket) {
+        socket.disconnect();
+        socket = null;
+      }
+      socket = io(API, {
+        transports: ["websocket"],
+        auth: { token: authToken },
+      });
+
+      socket.on("connect", () => {
+        const ws = document.getElementById("ws-status");
+        ws.textContent = "Connected (JWT Verified)";
+        ws.style.color = "#22c55e";
+
+        // Join rooms based on verified role / station_code
+        if (currentUser.role === "CHEF" && currentUser.station_code) {
+          socket.emit("join_room", { station_code: currentUser.station_code });
+        } else {
+          socket.emit("join_room", { station_code: "GRILL" });
+          socket.emit("join_room", { station_code: "GARDE_MANGER" });
+          socket.emit("join_room", { station_code: "EXPO" });
+        }
+        document.getElementById("action-msg").textContent = "Ready!";
+      });
+
+      socket.on("connect_error", (err) => {
+        const ws = document.getElementById("ws-status");
+        ws.textContent = `Rejected (${err.message})`;
+        ws.style.color = "#ef4444";
+      });
+
+      socket.on("disconnect", () => {
+        const ws = document.getElementById("ws-status");
+        ws.textContent = "Disconnected";
+        ws.style.color = "#f59e0b";
+      });
+
+      socket.on("TICKET_FIRED", (data) => renderTicket(data));
+      socket.on("TICKET_UPDATED", (data) => {
+        const el = document.getElementById("ticket-" + data.ticket_id);
+        if (el) {
+          const badge = el.querySelector(".badge");
+          badge.textContent = data.status;
+          if (data.status === "READY") el.classList.add("ready");
+        }
+        logExpo(`Ticket ${data.station_code} -> ${data.status}`);
+      });
+      socket.on("COURSE_READY_TO_SERVE", (data) => {
+        logExpo(`COURSE PLATED & READY TO SERVE (${data.course_id.slice(0, 8)})`);
+        if (currentUser.role === "MANAGER" || currentUser.role === "OWNER") {
+          loadAnalytics();
+        }
+      });
+    }
+
+    function logout() {
+      if (socket) socket.disconnect();
+      socket = null;
+      authToken = null;
+      currentUser = null;
+      heldCourse2Id = null;
+      document.getElementById("ws-status").textContent = "Sign in to connect";
+      document.getElementById("ws-status").style.color = "#f59e0b";
+      document.getElementById("role-info").textContent = "";
+      document.getElementById("order-btn").disabled = true;
+      document.getElementById("fire-c2-btn").disabled = true;
+      document.getElementById("fire-c2-btn").textContent = "Fire Course 2 (GRILL)";
+      document.getElementById("analytics-btn").disabled = true;
+      document.getElementById("logout-btn").disabled = true;
+      document.getElementById("action-msg").textContent = "Signed out.";
+    }
 
     function renderTicket(t) {
       const container = document.getElementById(t.station_code === "GRILL" ? "grill-list" : "cold-list");
@@ -102,17 +224,19 @@
     async function advance(ticketId, status) {
       const res = await fetch(`${API}/tickets/${ticketId}/status`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(),
         body: JSON.stringify({ restaurant_id: RESTAURANT_ID, new_status: status }),
       });
       const data = await res.json();
-      document.getElementById("action-msg").textContent = res.ok ? `Updated -> ${status}` : (data.detail || "Error");
+      document.getElementById("action-msg").textContent = res.ok
+        ? `Updated -> ${status}`
+        : `${res.status}: ${data.detail || "Error"}`;
     }
 
     async function resetAndPlaceOrder() {
       const res = await fetch(`${API}/orders`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": "ui-" + Date.now() },
+        headers: authHeaders({ "Idempotency-Key": "ui-" + Date.now() }),
         body: JSON.stringify({
           session_id: SESSION_ID,
           restaurant_id: RESTAURANT_ID,
@@ -133,7 +257,7 @@
         document.getElementById("action-msg").textContent =
           `Order created (${data.courses_created} courses, ${data.tickets_created} tickets)`;
       } else {
-        document.getElementById("action-msg").textContent = data.detail || "Stock empty — reset DB first!";
+        document.getElementById("action-msg").textContent = `${res.status}: ${data.detail || "Failed"}`;
       }
     }
 
@@ -141,7 +265,7 @@
       if (!heldCourse2Id) return;
       const res = await fetch(`${API}/courses/${heldCourse2Id}/fire`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(),
         body: JSON.stringify({ restaurant_id: RESTAURANT_ID }),
       });
       const data = await res.json();
@@ -153,13 +277,19 @@
         btn.disabled = true;
         btn.textContent = "Fire Course 2 (GRILL)";
       } else {
-        document.getElementById("action-msg").textContent = data.detail || "Failed to fire Course 2";
+        document.getElementById("action-msg").textContent = `${res.status}: ${data.detail || "Failed to fire Course 2"}`;
       }
     }
 
     async function loadAnalytics() {
-      const res = await fetch(`${API}/analytics/stations?restaurant_id=${RESTAURANT_ID}&lookback_days=7`);
-      document.getElementById("analytics-out").textContent = JSON.stringify(await res.json(), null, 2);
+      const res = await fetch(`${API}/analytics/stations?restaurant_id=${RESTAURANT_ID}&lookback_days=7`, {
+        headers: authHeaders(),
+      });
+      const data = await res.json();
+      document.getElementById("analytics-out").textContent = JSON.stringify(data, null, 2);
+      if (!res.ok) {
+        document.getElementById("action-msg").textContent = `${res.status}: ${data.detail || "Unauthorized"}`;
+      }
     }
 
     function logExpo(msg) {

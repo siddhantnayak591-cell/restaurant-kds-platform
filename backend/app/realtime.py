@@ -1,47 +1,67 @@
+import os
 import socketio
-from app.db import REDIS_URL
+from fastapi import HTTPException
+from app.auth import decode_access_token
 
-# AsyncRedisManager lets multiple FastAPI instances share rooms & broadcasts via Redis Pub/Sub
-redis_mgr = socketio.AsyncRedisManager(REDIS_URL)
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
+mgr = socketio.AsyncRedisManager(REDIS_URL)
 sio = socketio.AsyncServer(
     async_mode="asgi",
-    client_manager=redis_mgr,
+    client_manager=mgr,
     cors_allowed_origins="*",
 )
 
+
 @sio.event
 async def connect(sid, environ, auth):
-    print(f"[WS] Client connected: {sid}")
+    """
+    Validate JWT during the Socket.IO handshake before allowing any events.
+    Client connects with: io("http://127.0.0.1:8000", { auth: { token: "<JWT>" } })
+    """
+    token = auth.get("token") if isinstance(auth, dict) else None
+    if not token:
+        print(f"[Socket.IO] Rejected {sid}: missing auth token")
+        return False
+
+    try:
+        claims = decode_access_token(token)
+    except HTTPException as exc:
+        print(f"[Socket.IO] Rejected {sid}: {exc.detail}")
+        return False
+
+    # Guests do not subscribe to kitchen station rooms
+    if claims.get("role") == "GUEST":
+        print(f"[Socket.IO] Rejected {sid}: guest role cannot join KDS socket")
+        return False
+
+    await sio.save_session(sid, claims)
+    print(f"[Socket.IO] Authenticated {sid} as {claims['role']} (restaurant={claims['restaurant_id']})")
+    return True
+
 
 @sio.event
 async def join_room(sid, data):
-    """
-    Clients send:
-      {"restaurant_id": "...", "role": "KDS_STATION", "station_code": "GRILL"}
-      {"restaurant_id": "...", "role": "EXPO"}
-      {"restaurant_id": "...", "role": "SERVER"}
-      {"role": "GUEST", "session_id": "..."}
-    """
-    role = data.get("role")
-    rid = data.get("restaurant_id")
+    """Join a tenant-isolated station or expo room based on verified JWT claims."""
+    session = await sio.get_session(sid)
+    restaurant_id = session.get("restaurant_id")
+    role = session.get("role")
+    allowed_station = session.get("station_code")
 
-    if role == "KDS_STATION" and rid and data.get("station_code"):
-        room = f"restaurant:{rid}:station:{data['station_code']}"
-    elif role == "EXPO" and rid:
-        room = f"restaurant:{rid}:expo"
-    elif role == "SERVER" and rid:
-        room = f"restaurant:{rid}:servers"
-    elif role == "GUEST" and data.get("session_id"):
-        room = f"session:{data['session_id']}"
-    else:
-        await sio.emit("ERROR", {"detail": "Invalid room join payload"}, to=sid)
-        return
+    requested_station = (data or {}).get("station_code")
+    if not requested_station:
+        return {"ok": False, "error": "Missing station_code"}
 
+    # Chefs bound to a specific station cannot spy on or spoof other stations
+    if role == "CHEF" and allowed_station and requested_station != allowed_station:
+        return {"ok": False, "error": f"Forbidden: bound to station {allowed_station}"}
+
+    room = f"restaurant:{restaurant_id}:station:{requested_station}"
     await sio.enter_room(sid, room)
-    await sio.emit("ROOM_JOINED", {"room": room}, to=sid)
-    print(f"[WS] {sid} joined {room}")
+    print(f"[Socket.IO] {sid} ({role}) joined {room}")
+    return {"ok": True, "room": room}
+
 
 @sio.event
 async def disconnect(sid):
-    print(f"[WS] Client disconnected: {sid}")
+    print(f"[Socket.IO] Disconnected {sid}")
