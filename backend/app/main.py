@@ -30,7 +30,8 @@ app.add_middleware(
 app.include_router(auth_router)
 
 from app.inventory_routes import router as inventory_router
-
+from app.billing_routes import router as billing_router
+app.include_router(billing_router)
 app.include_router(inventory_router)
 
 @app.get("/health")

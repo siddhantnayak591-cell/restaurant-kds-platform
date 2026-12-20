@@ -1,3 +1,4 @@
+import { BillingPage } from "./pages/BillingPage";
 import { useState } from "react";
 import {
   BrowserRouter,
