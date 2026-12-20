@@ -32,6 +32,8 @@ app.include_router(auth_router)
 from app.inventory_routes import router as inventory_router
 from app.billing_routes import router as billing_router
 from app.safety_routes import router as safety_router
+from app.copilot_routes import router as copilot_router
+app.include_router(copilot_router)
 app.include_router(safety_router)
 app.include_router(billing_router)
 app.include_router(inventory_router)
